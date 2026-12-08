@@ -6,6 +6,7 @@ mod claude_watch;
 mod codex_watch;
 mod desktop;
 mod icon;
+mod ime;
 mod keymap;
 mod oom;
 mod overlays;
@@ -1250,6 +1251,8 @@ pub struct App {
     /// The window was opened see-through and can show it, so
     /// `window.opacity` applies (see `translucency`).
     see_through: bool,
+    /// The input method has text in composition (see `ime`).
+    ime_composing: bool,
     /// How that window is maximised (#78).
     maximize: titlebar::Maximize,
     /// That window's cursors, sized to the display (#100).
@@ -1812,6 +1815,7 @@ impl App {
             raise_by_remap: raises_by_remap(),
             frameless,
             see_through,
+            ime_composing: false,
             maximize,
             #[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
             cursors: frameless
@@ -4920,6 +4924,10 @@ impl eframe::App for App {
         translucency::clear_color(self.see_through)
     }
 
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        ime::drop_idle_preedits(&mut raw_input.events, &mut self.ime_composing);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         count_frame(ui.ctx());
         // Documentation capture (GIVERNY_CAPTURE); no-op otherwise.
@@ -5307,7 +5315,17 @@ fn codex_doctor() {
         }
     );
     let target = giverny_codex::Target::native(&cfg.executable, &cfg.home);
-    println!("  executable {}", target.executable);
+    match target.program() {
+        Some(found) if found.as_os_str() == target.executable.as_str() => {
+            println!("  executable {}", found.display())
+        }
+        Some(found) => println!(
+            "  executable {} (configured: {})",
+            found.display(),
+            target.executable
+        ),
+        None => println!("  executable {} (not found)", target.executable),
+    }
     println!(
         "  version    {}",
         giverny_codex::version(&target).unwrap_or_else(|e| format!("unavailable: {e}"))

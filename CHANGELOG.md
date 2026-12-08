@@ -13,6 +13,30 @@
   an M5 Pro, against 7.4 s cold). `voice.enabled`, `voice.language` (`auto`
   or a code) and `voice.model` in Settings → voice. Giverny downloads no
   model; it still makes no request but the update check.
+- **Idle means idle again on KDE Plasma.** With an input method running, such
+  as Plasma's on-screen keyboard, a focused Giverny window drew 60 frames a
+  second and kept a CPU core busy while nothing on screen changed. Each
+  cursor position Giverny gave the input method came back as an empty
+  composition event, and that event asked for the next frame. Giverny now
+  ignores the echo.
+- **A minimized window no longer keeps a core busy.** On Wayland, Giverny
+  waited for a frame the compositor never sends to a minimized window by
+  polling, flat out, until the window came back. It now sleeps until then,
+  with a fix backported from eframe 0.38.
+- **Starts on stock Fedora and KDE.** With none of the monospace fonts it
+  looked for, Giverny panicked at launch. It now also tries Hack, Noto Sans
+  Mono, Liberation Mono, Adwaita Mono and the FiraCode Nerd Font names, and
+  failing all of them uses any monospaced font installed.
+- **Claude Code's spinner draws on Fedora.** Without DejaVu, no fallback
+  font had braille, so the spinner had no glyph. Adwaita Mono and Noto Sans
+  Symbols 2 are now tried as fallbacks.
+- **Codex usage keeps updating after a Node upgrade.** Launched from the
+  desktop, Giverny could not find a Codex installed through nvm, and a path
+  set in Settings broke when nvm removed that Node version: the meters froze
+  on the last reading. Giverny now looks on PATH and then in the usual
+  install folders, newest nvm version first, and uses that when the
+  configured path no longer exists. Inside WSL it also asks an interactive
+  bash, where nvm adds itself.
 
 ## v1.8.0 — 2026-11-17
 
