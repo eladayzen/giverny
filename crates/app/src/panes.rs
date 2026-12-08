@@ -269,6 +269,7 @@ fn menu(ui: &mut egui::Ui, tab: TabId, zoomed: bool, actions: &mut Vec<Action>) 
     );
     item(ui, "move to its own row", "", Action::Detach(tab));
     ui.separator();
+    item(ui, "hold (free its memory)", "", Action::HoldTab(tab));
     item(ui, "close", "Ctrl+Shift+W", Action::CloseTab(tab));
 }
 

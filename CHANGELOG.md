@@ -2,7 +2,17 @@
 
 ## Unreleased
 
-- **Voice input.** `Ctrl+Shift+R` starts recording for the focused terminal
+- **Hold a tab to free its memory.** Right-click a tab → *hold* ends its
+  process — the shell and the Claude session in it, and their MCP servers —
+  while the tab stays where it was, dimmed, with its name and its last
+  screen. A click brings it back: the shell starts on that screen and the
+  conversation resumes where it stopped, from its own directory and account.
+  A category's menu has *hold idle sessions* for every Claude waiting at its
+  prompt there. Holding a Claude that looks mid-turn asks first. Dev
+  servers Claude started in the background survive the hangup that ends the
+  shell, so a hold looks for listening servers under the tab first and asks
+  whether to stop them. Held tabs stay held across restarts.
+- **Voice input.** `Ctrl+Shift+R` (on a Mac also `⌘R`) starts recording for the focused terminal
   and stops it again, as does `Ctrl+Q` while recording; whisper.cpp
   transcribes the take on this machine and the text is typed at that
   terminal's prompt, without Enter, and left on the clipboard. A corner

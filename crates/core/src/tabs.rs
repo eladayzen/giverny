@@ -88,6 +88,15 @@ pub struct Tab {
     /// The split row this terminal is part of, if any.
     #[serde(default)]
     pub group: Option<GroupId>,
+    /// Held: its process was ended to free memory, and it comes back —
+    /// shell, scrollback, Claude conversation — only when asked to, never by
+    /// being shown. Saved, so a held tab stays held across restarts.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
+    /// What a held tab had running besides itself, said where it is shown:
+    /// `vite :5173`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_note: Option<String>,
 }
 
 impl Tab {
@@ -230,6 +239,8 @@ impl Workspace {
                 wsl_distro: None,
                 exited: false,
                 group: None,
+                held: false,
+                held_note: None,
             },
         );
         self.switch_to(id);
@@ -584,6 +595,8 @@ impl Workspace {
                 wsl_distro: None,
                 exited: false,
                 group: Some(group),
+                held: false,
+                held_note: None,
             },
         );
         self.switch_to(id);

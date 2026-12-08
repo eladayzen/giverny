@@ -404,6 +404,10 @@ struct RowData {
     panes: usize,
     /// The number of another window this row is on screen in.
     elsewhere: Option<usize>,
+    /// Held: ended to free memory, back on a click.
+    held: bool,
+    /// Running, and nothing in flight there: what a hold can take.
+    holdable: bool,
 }
 
 /// What a group of rows is: a category you made, or a repository the tabs
@@ -493,6 +497,13 @@ fn row_data(
             format!("{sub} · @{account}")
         };
     }
+    if t.held {
+        sub = if sub.is_empty() {
+            "held".into()
+        } else {
+            format!("held · {sub}")
+        };
+    }
     if app.codex.state_of(t.id) != ClaudeState::None {
         sub = if sub.is_empty() {
             "Codex".into()
@@ -521,6 +532,8 @@ fn row_data(
             || ct.is_some_and(|c| c.state == ClaudeState::DoneUnseen),
         panes: 1,
         elsewhere: app.shown_elsewhere(t.id),
+        held: t.held,
+        holdable: app.can_hold(t.id),
     }
 }
 
@@ -581,6 +594,7 @@ fn merge_rows(members: Vec<RowData>, focus: TabId) -> Option<RowData> {
         running: any(|r| r.running),
         unseen: any(|r| r.unseen),
         panes: members.len(),
+        held: members.iter().all(|r| r.held),
         ..lead
     })
 }
@@ -1226,6 +1240,22 @@ fn category_header(
                 category: cat.category,
                 cwd: cat.cwd.clone(),
             });
+            ui.close();
+        }
+        let hold_label = if as_category.is_some() {
+            "hold idle sessions"
+        } else {
+            "hold all idle sessions"
+        };
+        if ui
+            .button(hold_label)
+            .on_hover_text(
+                "end the Claude sessions waiting at their prompt, to free \
+                 memory; each comes back on a click",
+            )
+            .clicked()
+        {
+            actions.push(Action::HoldIdle(as_category));
             ui.close();
         }
         let Some(id) = as_category else { return };
@@ -1943,7 +1973,9 @@ fn tab_row(
         Align2::LEFT_CENTER,
         egui_line(&truncate_chars(&row.title, char_budget), None),
         FontId::monospace(12.5),
-        if row.active {
+        if row.held {
+            fg.gamma_multiply(0.45)
+        } else if row.active {
             fg
         } else {
             fg.gamma_multiply(0.8)
@@ -2032,6 +2064,20 @@ fn tab_row(
             });
         }
         ui.separator();
+        if row.held {
+            if ui.button("resume").clicked() {
+                actions.push(Action::Resume(row.id));
+                ui.close();
+            }
+        } else if row.panes == 1 {
+            let hold = ui
+                .add_enabled(row.holdable, egui::Button::new("hold (free its memory)"))
+                .on_disabled_hover_text("not running, or recording");
+            if hold.clicked() {
+                actions.push(Action::HoldTab(row.id));
+                ui.close();
+            }
+        }
         let label = if row.panes > 1 {
             format!("close all {} terminals", row.panes)
         } else {
@@ -3311,6 +3357,8 @@ mod tests {
             unseen: claude == ClaudeState::DoneUnseen,
             panes: 1,
             elsewhere: None,
+            held: false,
+            holdable: false,
         }
     }
 

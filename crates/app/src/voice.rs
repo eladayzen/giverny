@@ -486,7 +486,7 @@ pub fn button(ui: &egui::Ui, grid: egui::Rect, tab: TabId, recording: bool, c: &
         .on_hover_text(if recording {
             "stop recording (Ctrl+Q)"
         } else {
-            "record your voice into this terminal (Ctrl+Shift+R)"
+            "record your voice into this terminal (Ctrl+Shift+R, or \u{2318}R on a Mac)"
         });
     let p = ui.painter();
     let hot = resp.hovered();

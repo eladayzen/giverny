@@ -107,6 +107,11 @@ pub const BINDINGS: &[Binding] = &[
         scope: Scope::Global,
     },
     Binding {
+        chord: "Cmd+R",
+        action: "voice, on a Mac: the same as Ctrl+Shift+R",
+        scope: Scope::Global,
+    },
+    Binding {
         chord: "Ctrl+Q",
         action: "voice: stop recording (only while recording; otherwise it is the terminal's)",
         scope: Scope::Global,

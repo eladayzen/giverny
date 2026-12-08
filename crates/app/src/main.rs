@@ -5,6 +5,7 @@ mod chrome;
 mod claude_watch;
 mod codex_watch;
 mod desktop;
+mod hold;
 mod icon;
 mod ime;
 mod keymap;
@@ -933,6 +934,18 @@ pub enum Action {
     CodexHooks(giverny_codex::Target, bool),
     RefreshCodexUsage,
     ConfirmCodexResume(TabId),
+    /// End a tab's process to free its memory, keeping the tab to resume.
+    HoldTab(TabId),
+    /// Hold every idle Claude session in a category, or everywhere.
+    HoldIdle(Option<CategoryId>),
+    /// The hold, once what to do with the servers under it is known.
+    FinishHold {
+        tabs: Vec<TabId>,
+        servers: Vec<hold::Server>,
+        stop: bool,
+    },
+    /// Bring a held tab back.
+    Resume(TabId),
     DismissHooksBanner,
     DismissWslgSlow,
     SetCategoryProfile(CategoryId, Option<PathBuf>),
@@ -1195,6 +1208,10 @@ pub struct App {
     /// What the not-started tab a walk is on shows meanwhile: its saved
     /// scrollback, read once when the walk reaches it.
     walk_preview: Option<walk::Preview>,
+    /// A hold asking what to do with the servers under it.
+    hold_prompt: Option<hold::Prompt>,
+    /// What each held tab on screen shows: its last screen, read once.
+    held_previews: HashMap<TabId, walk::Preview>,
     /// Wayland file drops, which winit 0.30 cannot deliver.
     #[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
     dnd: Option<wayland_dnd::DragDrop>,
@@ -1790,6 +1807,8 @@ impl App {
             switcher: None,
             cycling: false,
             walk_preview: None,
+            hold_prompt: None,
+            held_previews: HashMap::new(),
             #[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
             dnd: start_wayland_dnd(cc),
             drag_hover: None,
@@ -2127,6 +2146,8 @@ impl App {
             }
             Action::Select(id) => {
                 self.end_switch();
+                // Choosing a held tab is asking for it back.
+                self.resume_held(id);
                 self.ws.set_active(id);
                 self.refresh_tab_info(id);
                 self.mark_seen(id);
@@ -2211,6 +2232,23 @@ impl App {
             },
             Action::CodexHooks(target, enable) => self.codex.install_hooks(&target, enable),
             Action::RefreshCodexUsage => self.codex.refresh(true, ctx),
+            Action::HoldTab(id) => self.begin_hold(vec![id]),
+            Action::HoldIdle(category) => {
+                let tabs = self.idle_sessions(category);
+                self.begin_hold(tabs);
+            }
+            Action::FinishHold {
+                tabs,
+                servers,
+                stop,
+            } => self.finish_hold(&tabs, &servers, stop),
+            Action::Resume(id) => {
+                self.resume_held(id);
+                if self.ws.active != Some(id) {
+                    self.apply(ctx, Action::Select(id));
+                }
+                self.focus_terminal = true;
+            }
             Action::ConfirmCodexResume(id) => {
                 if let Some(ready) = self.codex.pending_restore.remove(&id)
                     && self
@@ -3880,6 +3918,140 @@ impl App {
         }
     }
 
+    /// Start holding `tabs`: those that can be held go now, or once the
+    /// servers found under them have been asked about.
+    fn begin_hold(&mut self, tabs: Vec<TabId>) {
+        let tabs: Vec<TabId> = tabs.into_iter().filter(|&id| self.can_hold(id)).collect();
+        if tabs.is_empty() {
+            return;
+        }
+        let shells: Vec<(TabId, u32)> = tabs
+            .iter()
+            .filter_map(|&id| {
+                let pid = self.rt.get(&id)?.session.as_ref()?.child_pid?;
+                Some((id, pid))
+            })
+            .collect();
+        let servers = hold::servers_under(&shells);
+        let busy: Vec<TabId> = tabs
+            .iter()
+            .copied()
+            .filter(|&id| self.looks_mid_turn(id))
+            .collect();
+        if servers.is_empty() && busy.is_empty() {
+            self.finish_hold(&tabs, &[], false);
+        } else {
+            self.hold_prompt = Some(hold::Prompt {
+                tabs,
+                servers,
+                busy,
+                since: Instant::now(),
+            });
+            self.overlay_owner = self.current_window;
+        }
+    }
+
+    /// Claude is working, or waiting on an answer, as far as its hooks said.
+    fn looks_mid_turn(&self, id: TabId) -> bool {
+        use giverny_core::agent::AgentState;
+        matches!(
+            self.agent_state(id),
+            AgentState::Busy | AgentState::NeedsYou
+        )
+    }
+
+    /// Whether `id` can be held now: it is running and not recording. One
+    /// that looks mid-turn can, after asking ([`Self::begin_hold`]).
+    fn can_hold(&self, id: TabId) -> bool {
+        let running = self.rt.get(&id).is_some_and(|rt| rt.session.is_some());
+        let held = self.ws.tab(id).is_none_or(|t| t.held);
+        running && !held && !self.voice.recording_for(id)
+    }
+
+    /// The Claude sessions waiting at their prompt, in `category` or in all,
+    /// leaving out the one in front of you.
+    fn idle_sessions(&self, category: Option<CategoryId>) -> Vec<TabId> {
+        use giverny_core::agent::AgentState;
+        self.ws
+            .tabs
+            .iter()
+            .filter(|t| category.is_none_or(|c| t.category == c))
+            .filter(|t| t.claude_session.is_some() || t.agent_session.is_some())
+            .filter(|t| self.ws.active != Some(t.id))
+            .filter(|t| {
+                matches!(
+                    self.agent_state(t.id),
+                    AgentState::Idle | AgentState::DoneUnseen
+                )
+            })
+            .map(|t| t.id)
+            .filter(|&id| self.can_hold(id))
+            .collect()
+    }
+
+    /// Hold `tabs`: save each one's screen, mark it held, end its process.
+    fn finish_hold(&mut self, tabs: &[TabId], servers: &[hold::Server], stop: bool) {
+        if stop {
+            hold::stop(servers);
+        }
+        for &id in tabs {
+            if !self.can_hold(id) {
+                continue;
+            }
+            self.snapshot_tab(id);
+            let mine: Vec<hold::Server> = servers.iter().filter(|s| s.tab == id).cloned().collect();
+            if let Some(tab) = self.ws.tab_mut(id) {
+                tab.held = true;
+                tab.held_note = hold::note(&mine, stop);
+            }
+            self.held_previews.remove(&id);
+            if let Some(rt) = self.rt.remove(&id)
+                && let Some(session) = rt.session
+            {
+                tracing::info!("tab {id:?}: held");
+                // Everything under the shell, found now: once it hangs up,
+                // what it started is no longer reachable by looking below
+                // it. Claude does not end on the hangup — it was seen
+                // outliving its shell for ten minutes, terminal gone, memory
+                // kept — so it is asked to end, and made to if it will not.
+                // Servers the user chose to keep are left out.
+                let ending = session
+                    .child_pid
+                    .map(|shell| hold::to_end(shell, if stop { &[] } else { &mine }))
+                    .unwrap_or_default();
+                // Off the UI thread, as a close does. Claude's transcript is
+                // written message by message, so ending it loses nothing.
+                let accounts: Vec<PathBuf> = self
+                    .claude
+                    .profiles
+                    .iter()
+                    .map(|p| p.config_dir.clone())
+                    .collect();
+                std::thread::spawn(move || {
+                    hold::terminate(&ending);
+                    session.shutdown_within(Duration::from_secs(10));
+                    hold::reap(&ending);
+                    hold::forget(&accounts, &ending);
+                });
+            }
+        }
+        self.state_dirty = true;
+    }
+
+    /// Bring `id` back if it is held: the next frame that shows it starts its
+    /// shell on the saved screen and resumes its conversation.
+    fn resume_held(&mut self, id: TabId) {
+        if let Some(tab) = self.ws.tab_mut(id)
+            && tab.held
+        {
+            tab.held = false;
+            tab.held_note = None;
+            self.held_previews.remove(&id);
+            self.state_dirty = true;
+            tracing::info!("tab {id:?}: resuming from hold");
+        }
+    }
+
     /// Restart the full-screen program this tab was running, when it is one
     /// Giverny is allowed to start by itself.
     fn queue_app_restore(&mut self, id: TabId) {
@@ -4218,6 +4390,29 @@ impl App {
                     actions.push(Action::Respawn(tab));
                 }
             });
+        }
+
+        // Held: its last screen, until asked back. Never started by being
+        // shown, focused or walked over.
+        if let Some(t) = self.ws.tab(tab).filter(|t| t.held) {
+            let note = t.held_note.clone();
+            let rect = ui.available_rect_before_wrap();
+            let preview = self.held_previews.entry(tab).or_insert_with(|| {
+                walk::Preview::new(tab, state::load_snapshot(&self.paths, tab).as_deref())
+            });
+            let mut caption = "held · click to resume".to_string();
+            if let Some(note) = note {
+                caption = format!("{caption} · {note}");
+            }
+            preview.show_with(ui, rect, &self.chrome, self.shared.font_size, &caption);
+            let resp = ui.interact(rect, ui.id().with(("held", tab.0)), egui::Sense::click());
+            if resp.hovered() {
+                ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
+            }
+            if resp.clicked() {
+                actions.push(Action::Resume(tab));
+            }
+            return None;
         }
 
         // Lazy restore: a tab from a previous run spawns its shell on
@@ -4569,6 +4764,7 @@ impl App {
         }
         if self.overlay_here() {
             actions.extend(overlays::palette_ui(self, &ctx));
+            actions.extend(hold::prompt_ui(self, &ctx));
             actions.extend(overlays::sessions_ui(self, &ctx));
             actions.extend(keymap::overlay_ui(self, &ctx));
         }
@@ -4802,8 +4998,10 @@ impl App {
             if i.consume_key(cs, Key::B) {
                 actions.push(Action::ToggleRail);
             }
+            // Ctrl+Shift+R everywhere; on a Mac also ⌘R, two keys. A terminal
+            // has no use for ⌘R, and macOS gives it no other meaning here.
             if let Some(id) = self.ws.active
-                && i.consume_key(cs, Key::R)
+                && (i.consume_key(cs, Key::R) || i.consume_key(Modifiers::MAC_CMD, Key::R))
             {
                 actions.push(Action::ToggleVoice(id));
             }
@@ -5055,6 +5253,12 @@ impl eframe::App for App {
         self.note_unseen_turns();
         for (id, session, config_dir) in effects.captured {
             if let Some(tab) = self.ws.tab_mut(id) {
+                // A held tab's Claude ended because the hold ended it: its
+                // SessionEnd is not the user leaving the conversation, and
+                // the conversation is what the tab comes back to.
+                if tab.held && session.is_none() {
+                    continue;
+                }
                 if session.is_some() {
                     tab.agent_session = None;
                     self.codex.tabs.remove(&id);

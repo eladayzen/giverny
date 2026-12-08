@@ -53,9 +53,27 @@ impl Preview {
     /// from the top, or its last lines when it is longer than the pane —
     /// under a line saying why it is not live.
     pub fn show(&self, ui: &mut egui::Ui, rect: Rect, chrome: &Chrome, font_size: f32) {
+        self.show_with(
+            ui,
+            rect,
+            chrome,
+            font_size,
+            "not started · starts when Ctrl is released",
+        );
+    }
+
+    /// [`Self::show`] under a caption of the caller's: a held tab's says how
+    /// to bring it back.
+    pub fn show_with(
+        &self,
+        ui: &mut egui::Ui,
+        rect: Rect,
+        chrome: &Chrome,
+        font_size: f32,
+        caption: &str,
+    ) {
         let painter = ui.painter_at(rect);
         let pad = Vec2::splat(8.0);
-        let caption = "not started · starts when Ctrl is released";
         let caption_font = FontId::proportional(12.0);
         let band_h = 22.0;
         let body = Rect::from_min_max(rect.min + Vec2::new(0.0, band_h), rect.max);
