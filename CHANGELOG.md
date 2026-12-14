@@ -48,6 +48,34 @@
   configured path no longer exists. Inside WSL it also asks an interactive
   bash, where nvm adds itself.
 
+## v1.9.0 — 2026-12-08
+
+- **Parked tabs free memory.** An idle Claude Code or Codex holds a few
+  hundred MB. Parking a tab closes the agent, keeps the conversation, and
+  shows its last screen grayed with a "resume session" button (or Enter).
+  Right-click a tab to park it, or "park all idle". After a restart every
+  agent tab starts parked, so nothing runs until you open it.
+- **New settings.** `behavior.resume = "focus"` resumes a parked tab as soon
+  as you open it, and `"off"` never does; it replaces
+  `behavior.restore_claude`. `behavior.park_after_minutes` parks tabs left
+  idle out of sight; it is off by default, and never parks a tab that is
+  working, waiting on you or running something in the background.
+  `window.blur` puts frosted glass behind a see-through window on KDE Plasma
+  and macOS.
+- **Copy a prompt you sent.** Each prompt in a Claude Code or Codex tab, and
+  the pinned prompt bar, has a copy button. It copies the prompt as sent,
+  with pasted text in full.
+- **Usage refresh no longer fills `claude --resume`.** Each refresh was
+  saved as an empty Claude session, over a hundred a day per account.
+  Refreshes are no longer saved, and an account whose numbers Claude Code
+  2.1 will not refresh is no longer asked every few minutes. The refresh
+  button in the rail still asks.
+- **Settings is a button at the foot of the rail.** `Ctrl+,` still opens it.
+- **egui 0.38.** Slightly rounder buttons and roomier lists. Building from
+  source needs Rust 1.95 or later.
+- **Codex usage keeps updating after a Node upgrade** with nvm, inside WSL
+  too.
+
 ## v1.8.0 — 2026-11-17
 
 - **Splits.** `Ctrl+Shift+D` and `Ctrl+Shift+S` split the terminal right or

@@ -41,7 +41,7 @@ fn anim_time() -> f64 {
 /// for a frame.
 fn animating(ui: &Ui) -> bool {
     ui.ctx()
-        .data(|d| d.get_temp(egui::Id::new(ANIMATE_ID)))
+        .data(|d| d.get_temp(egui::Id::unique(ANIMATE_ID)))
         .unwrap_or(true)
 }
 
@@ -367,6 +367,48 @@ fn braille(turns: f64) -> String {
         (turns * 2.0 / ANIM_STEP) as usize
     };
     SPINNER[step % SPINNER.len()].to_string()
+}
+
+/// The tab menu's parking items: park this tab (or resume it, parked), and
+/// park every idle one out of sight. Nothing for a tab with no agent in it.
+fn park_items(app: &App, ui: &mut Ui, id: TabId, actions: &mut Vec<Action>) {
+    match app.park_check(id) {
+        Ok(()) => {
+            if ui
+                .button("park")
+                .on_hover_text("Close its agent to free the memory; the conversation resumes from its last screen.")
+                .clicked()
+            {
+                actions.push(Action::Park(id));
+                ui.close();
+            }
+        }
+        Err(crate::park::Blocked::NoAgent) => {}
+        Err(crate::park::Blocked::NotLive) => {
+            if app.parked_agent(id).is_some() && ui.button("resume session").clicked() {
+                actions.push(Action::Resume(id));
+                ui.close();
+            }
+        }
+        Err(why) => {
+            ui.add_enabled(false, egui::Button::new("park"))
+                .on_disabled_hover_text(format!("Not now: {}.", why.why()));
+        }
+    }
+    let idle = app
+        .rt
+        .keys()
+        .filter(|&&t| !app.on_screen(t) && app.park_check(t).is_ok())
+        .count();
+    if idle > 0
+        && ui
+            .button(format!("park all idle ({idle})"))
+            .on_hover_text("Park every Claude and Codex tab at rest and out of sight.")
+            .clicked()
+    {
+        actions.push(Action::ParkIdle);
+        ui.close();
+    }
 }
 
 // Chrome colours come from the active theme (see `chrome`), reached through
@@ -747,7 +789,7 @@ pub fn show(app: &mut App, ui: &mut Ui) -> Vec<Action> {
     app.row_rects.clear();
     let animate = app.cfg.rail.animate;
     ui.ctx()
-        .data_mut(|d| d.insert_temp(egui::Id::new(ANIMATE_ID), animate));
+        .data_mut(|d| d.insert_temp(egui::Id::unique(ANIMATE_ID), animate));
 
     // Precollect display data so rendering never borrows the workspace.
     let cats = groups(app);
@@ -957,7 +999,8 @@ pub fn show(app: &mut App, ui: &mut Ui) -> Vec<Action> {
     actions
 }
 
-/// The two ways to read the rail, at the top of it.
+/// The two ways to read the rail, at the top of it, with the settings gear
+/// at the end of the row.
 ///
 /// A segmented pair rather than a menu: which one you are in is the thing you
 /// need to know at a glance, and switching is a click, not a decision. The
@@ -969,8 +1012,15 @@ fn view_switch(app: &App, ui: &mut Ui, actions: &mut Vec<Action>) {
     let current = app.rail_view();
 
     ui.add_space(8.0);
-    let width = ui.available_width() - 16.0;
-    let (outer, _) = ui.allocate_exact_size(Vec2::new(width + 16.0, H), Sense::hover());
+    let (outer, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), H), Sense::hover());
+    // The rail can be laid out wider than it shows: keep the gear in sight.
+    let right = outer.max.x.min(ui.clip_rect().max.x) - 8.0;
+    let gear = Rect::from_min_max(
+        Pos2::new(right - H, outer.min.y),
+        Pos2::new(right, outer.max.y),
+    );
+    settings_button(app, ui, gear, actions);
+    let width = (gear.min.x - 6.0 - (outer.min.x + 8.0)).max(0.0);
     let track = Rect::from_min_size(
         Pos2::new(outer.min.x + 8.0, outer.min.y),
         Vec2::new(width, H),
@@ -994,7 +1044,11 @@ fn view_switch(app: &App, ui: &mut Ui, actions: &mut Vec<Action>) {
             Pos2::new(track.min.x + half * index as f32, track.min.y),
             Vec2::new(half, H),
         );
-        let resp = ui.interact(seg, ui.id().with(("rail-view", index)), Sense::click());
+        let resp = ui.interact(
+            seg,
+            ui.scope_id().with(("rail-view", index)),
+            Sense::click(),
+        );
         let selected = current == view;
         if selected {
             p.rect_filled(seg.shrink(2.0), 5.0, c.accent.gamma_multiply(0.20));
@@ -1331,7 +1385,7 @@ fn category_header(
     );
     let plus = ui.interact(
         plus_rect,
-        ui.id().with(("cat-plus", &cat.name, cat.category.0)),
+        ui.scope_id().with(("cat-plus", &cat.name, cat.category.0)),
         Sense::click(),
     );
     p.text(
@@ -1893,7 +1947,11 @@ fn tab_row(
         let open = app.unfolded.contains(&gid);
         let at = Pos2::new(rect.min.x + 19.0, rect.min.y + 13.0);
         let hit = Rect::from_center_size(at, Vec2::splat(14.0));
-        let caret = ui.interact(hit, ui.id().with(("split-caret", gid.0)), Sense::click());
+        let caret = ui.interact(
+            hit,
+            ui.scope_id().with(("split-caret", gid.0)),
+            Sense::click(),
+        );
         let color = if caret.hovered() { fg } else { dim };
         let pts = if open {
             vec![
@@ -1975,6 +2033,10 @@ fn tab_row(
         FontId::monospace(12.5),
         if row.held {
             fg.gamma_multiply(0.45)
+        // Nothing running in it: a parked agent tab, or a restored shell not
+        // started yet. Gray, like its mark.
+        } else if !row.started && !row.exited {
+            dim
         } else if row.active {
             fg
         } else {
@@ -1999,7 +2061,7 @@ fn tab_row(
         );
         let close = ui.interact(
             close_rect,
-            ui.id().with(("tab-close", row.id.0)),
+            ui.scope_id().with(("tab-close", row.id.0)),
             Sense::click(),
         );
         p.text(
@@ -2029,6 +2091,7 @@ fn tab_row(
             actions.push(Action::OpenSessions(row.id));
             ui.close();
         }
+        park_items(app, ui, row.id, actions);
         ui.menu_button("move to", |ui| {
             for (id, name) in &app
                 .ws
@@ -2066,7 +2129,7 @@ fn tab_row(
         ui.separator();
         if row.held {
             if ui.button("resume").clicked() {
-                actions.push(Action::Resume(row.id));
+                actions.push(Action::Unhold(row.id));
                 ui.close();
             }
         } else if row.panes == 1 {
@@ -2274,7 +2337,7 @@ fn wslg_banner(app: &App, ui: &mut Ui, actions: &mut Vec<Action>) {
 fn wslg_fix_command(ui: &mut Ui, c: &crate::chrome::Chrome, command: &str, id: &str) {
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        let copied_id = ui.id().with(id).with("copied");
+        let copied_id = ui.scope_id().with(id).with("copied");
         let copied = ui.data(|d| d.get_temp::<bool>(copied_id).unwrap_or(false));
         if ui
             .small_button(if copied { "copied" } else { "copy" })
@@ -2621,6 +2684,49 @@ fn codex_accounts(app: &App, ui: &mut Ui, actions: &mut Vec<Action>) {
     }
 }
 
+/// The way into settings that needs no chord: a gear at the end of the
+/// categories/repos row, drawn like the accounts refresh button. Tinted in
+/// the accent while settings are open.
+fn settings_button(app: &App, ui: &mut Ui, rect: Rect, actions: &mut Vec<Action>) {
+    let c = app.chrome;
+    let response = ui
+        .interact(rect, ui.scope_id().with("rail-settings"), Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text("settings (Ctrl+,)");
+    let open = app.settings.is_some();
+    let hovered = response.hovered();
+    let fill = if open {
+        c.accent.gamma_multiply(0.25)
+    } else if hovered {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 22)
+    } else {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 10)
+    };
+    let stroke = if open {
+        c.accent.gamma_multiply(0.6)
+    } else {
+        c.dim.gamma_multiply(if hovered { 0.6 } else { 0.35 })
+    };
+    let p = ui.painter_at(rect.expand(1.0));
+    p.rect(
+        rect,
+        6.0,
+        fill,
+        Stroke::new(1.0, stroke),
+        egui::StrokeKind::Inside,
+    );
+    p.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        "⚙",
+        FontId::monospace(13.0),
+        if open || hovered { c.fg } else { c.dim },
+    );
+    if response.clicked() {
+        actions.push(Action::ToggleSettings);
+    }
+}
+
 fn usage_panel(app: &App, ui: &mut Ui, dim: Color32, actions: &mut Vec<Action>) {
     let c = app.chrome;
     ui.add_space(6.0);
@@ -2638,11 +2744,22 @@ fn usage_panel(app: &App, ui: &mut Ui, dim: Color32, actions: &mut Vec<Action>) 
         } else {
             "⟳".to_string()
         };
-        let refresh = ui.add(egui::Button::new(
-            egui::RichText::new(label)
-                .font(FontId::monospace(10.0))
-                .color(if spinning { c.accent } else { dim }),
-        ));
+        // Drawn like the settings gear at the top of the rail: a faint
+        // see-through fill and a thin outline, not egui's dark button.
+        let galley = ui.painter().layout_no_wrap(
+            label,
+            FontId::monospace(10.0),
+            if spinning { c.accent } else { dim },
+        );
+        let (rect, refresh) =
+            ui.allocate_exact_size(galley.size() + Vec2::new(12.0, 4.0), Sense::click());
+        let hovered = refresh.hovered();
+        let fill = Color32::from_rgba_unmultiplied(255, 255, 255, if hovered { 22 } else { 10 });
+        let stroke = c.dim.gamma_multiply(if hovered { 0.6 } else { 0.35 });
+        let p = ui.painter();
+        p.rect(rect, 4.0, fill, Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
+        p.galley(rect.center() - galley.size() / 2.0, galley, c.fg);
+        let refresh = refresh.on_hover_cursor(CursorIcon::PointingHand);
         if spinning {
             keep_spinning(ui, refresh.rect);
         }
@@ -2654,18 +2771,6 @@ fn usage_panel(app: &App, ui: &mut Ui, dim: Color32, actions: &mut Vec<Action>) 
         {
             actions.push(Action::RefreshUsage);
             if app.cfg.codex.enabled { actions.push(Action::RefreshCodexUsage); }
-        }
-        // The way in that does not require knowing a chord.
-        if ui
-            .add(egui::Button::new(
-                egui::RichText::new("⚙")
-                    .font(FontId::monospace(11.0))
-                    .color(dim),
-            ))
-            .on_hover_text("settings  (Ctrl+,)")
-            .clicked()
-        {
-            actions.push(Action::ToggleSettings);
         }
     });
     if app.cfg.codex.enabled && !app.codex.accounts.is_empty() {
@@ -2919,15 +3024,16 @@ fn truncate_chars(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_frame::RunFrame;
 
     /// The delay the rail asks for in one frame that draws a spinner and a
     /// pulse on screen, with `rail.animate` at `animate`, and the spinner's
     /// angle (`None`: no spinner drawn).
     fn rail_wake(ctx: &egui::Context, animate: bool) -> (std::time::Duration, Option<f64>) {
         let mut turns = None;
-        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let out = ctx.run_frame(egui::RawInput::default(), |ui| {
             ui.ctx()
-                .data_mut(|d| d.insert_temp(egui::Id::new(ANIMATE_ID), animate));
+                .data_mut(|d| d.insert_temp(egui::Id::unique(ANIMATE_ID), animate));
             let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(10.0));
             turns = spin(ui, rect);
             keep_spinning(ui, rect);
@@ -3016,7 +3122,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut out = None;
         for _ in 0..2 {
-            out = Some(ctx.run_ui(egui::RawInput::default(), |ui| {
+            out = Some(ctx.run_frame(egui::RawInput::default(), |ui| {
                 let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(10.0));
                 busy(
                     ui,
@@ -3039,9 +3145,9 @@ mod tests {
     fn a_still_rail_holds_the_calm_ring_full() {
         let ctx = egui::Context::default();
         let frame = |mark: BusyMark| {
-            let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let out = ctx.run_frame(egui::RawInput::default(), |ui| {
                 ui.ctx()
-                    .data_mut(|d| d.insert_temp(egui::Id::new(ANIMATE_ID), false));
+                    .data_mut(|d| d.insert_temp(egui::Id::unique(ANIMATE_ID), false));
                 let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(10.0));
                 busy(ui, ui.painter(), rect, rect.center(), Color32::WHITE, mark);
             });
@@ -3119,9 +3225,9 @@ mod tests {
         let ctx = egui::Context::default();
         let faded = Color32::RED.gamma_multiply(WAVE_REST);
         let frame = |animate: bool| {
-            let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let out = ctx.run_frame(egui::RawInput::default(), |ui| {
                 ui.ctx()
-                    .data_mut(|d| d.insert_temp(egui::Id::new(ANIMATE_ID), animate));
+                    .data_mut(|d| d.insert_temp(egui::Id::unique(ANIMATE_ID), animate));
                 let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(10.0));
                 shell_dots(ui, ui.painter(), rect, rect.center(), Color32::RED);
             });
@@ -3202,9 +3308,9 @@ mod tests {
                 let mut out = None;
                 let mut name_end = 0.0;
                 for _ in 0..3 {
-                    out = Some(ctx.run_ui(egui::RawInput::default(), |ui| {
+                    out = Some(ctx.run_frame(egui::RawInput::default(), |ui| {
                         ui.ctx()
-                            .data_mut(|d| d.insert_temp(egui::Id::new(ANIMATE_ID), animate));
+                            .data_mut(|d| d.insert_temp(egui::Id::unique(ANIMATE_ID), animate));
                         name_end =
                             header_badges(ui.painter(), 10.0, 200.0, &cat, Color32::GRAY, 1.0);
                     }));
@@ -3589,7 +3695,7 @@ mod tests {
     fn painted_at(ppp: f32, paint: impl Fn(&egui::Painter)) -> Vec<egui::Shape> {
         let ctx = egui::Context::default();
         ctx.set_pixels_per_point(ppp);
-        let out = ctx.run_ui(egui::RawInput::default(), |ui| paint(ui.painter()));
+        let out = ctx.run_frame(egui::RawInput::default(), |ui| paint(ui.painter()));
         out.shapes.into_iter().map(|c| c.shape).collect()
     }
 
@@ -3729,7 +3835,7 @@ mod tests {
 
     fn painted(paint: impl Fn(&egui::Painter)) -> Vec<egui::Shape> {
         let ctx = egui::Context::default();
-        let out = ctx.run_ui(egui::RawInput::default(), |ui| paint(ui.painter()));
+        let out = ctx.run_frame(egui::RawInput::default(), |ui| paint(ui.painter()));
         out.shapes.into_iter().map(|c| c.shape).collect()
     }
 
@@ -3936,7 +4042,7 @@ mod tests {
                 let mut out = None;
                 for _ in 0..2 {
                     let shapes = ctx
-                        .run_ui(egui::RawInput::default(), |ui| {
+                        .run_frame(egui::RawInput::default(), |ui| {
                             square(
                                 ui.painter(),
                                 Pos2::new(32.3, 13.7),

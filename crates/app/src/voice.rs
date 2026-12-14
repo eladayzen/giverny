@@ -479,7 +479,7 @@ pub fn button(ui: &egui::Ui, grid: egui::Rect, tab: TabId, recording: bool, c: &
     let resp = ui
         .interact(
             rect,
-            ui.id().with(("voice-button", tab.0)),
+            ui.scope_id().with(("voice-button", tab.0)),
             egui::Sense::click(),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand)

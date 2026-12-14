@@ -335,7 +335,7 @@ pub fn prompt_ui(app: &mut App, ctx: &egui::Context) -> Vec<Action> {
 
     // The dimming behind, which also keeps clicks from reaching what it covers.
     let screen = ctx.content_rect();
-    egui::Area::new(egui::Id::new("giverny-hold-scrim"))
+    egui::Area::new(egui::Id::unique("giverny-hold-scrim"))
         .order(egui::Order::Foreground)
         .fixed_pos(screen.min)
         .show(ctx, |ui| {
